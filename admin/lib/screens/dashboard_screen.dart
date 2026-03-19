@@ -1,7 +1,9 @@
 import 'package:flutter/material.dart';
-import 'district_places_screen.dart';
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'dart:async';
+
+// NOTE: You will need to create this screen to show a specific user's projects!
+ import 'user_projects_screen.dart'; 
 
 class DashboardScreen extends StatefulWidget {
   const DashboardScreen({Key? key}) : super(key: key);
@@ -15,7 +17,8 @@ class _DashboardScreenState extends State<DashboardScreen> {
   String searchQuery = '';
   bool showNotifications = false;
 
-  List<Map<String, dynamic>> districts = [];
+  // RENAMED from 'districts' to 'projectUsersGroups'
+  List<Map<String, dynamic>> projectUsersGroups = []; 
   List<Map<String, dynamic>> users = [];
   List<Map<String, dynamic>> notifications = [];
   bool isLoading = true;
@@ -23,7 +26,6 @@ class _DashboardScreenState extends State<DashboardScreen> {
   StreamSubscription? _projectsSubscription;
   StreamSubscription? _usersSubscription;
 
-  // Store snapshots to combine them effectively
   QuerySnapshot? _lastProjectsSnap;
   QuerySnapshot? _lastUsersSnap;
 
@@ -43,7 +45,6 @@ class _DashboardScreenState extends State<DashboardScreen> {
   void _startRealTimeListeners() {
     setState(() => isLoading = true);
 
-    // Listen to Projects
     _projectsSubscription = FirebaseFirestore.instance
         .collection('projects')
         .snapshots()
@@ -54,7 +55,6 @@ class _DashboardScreenState extends State<DashboardScreen> {
       }
     });
 
-    // Listen to Users
     _usersSubscription = FirebaseFirestore.instance
         .collection('users')
         .snapshots()
@@ -63,13 +63,11 @@ class _DashboardScreenState extends State<DashboardScreen> {
       if (_lastProjectsSnap != null) {
         _processData(_lastProjectsSnap!, _lastUsersSnap!);
       } else {
-        // If projects haven't loaded yet, we still want to show users
         _fetchProjectsOnceAndProcess(usersSnap);
       }
     });
   }
 
-  // Fallback if one stream fires before the other
   Future<void> _fetchProjectsOnceAndProcess(QuerySnapshot usersSnap) async {
     final projectsSnap = await FirebaseFirestore.instance.collection('projects').get();
     _processData(projectsSnap, usersSnap);
@@ -79,17 +77,24 @@ class _DashboardScreenState extends State<DashboardScreen> {
     try {
       final Set<String> idsWithOngoing = {};
       final Set<String> idsWithProposals = {};
-      final Map<String, Map<String, dynamic>> byDistrict = {};
+      
+      // NEW: A quick lookup map to get a user's name using their ID
+      final Map<String, String> userNamesMap = {};
+      for (final doc in usersSnap.docs) {
+        final data = doc.data() as Map<String, dynamic>;
+        userNamesMap[doc.id] = data['name'] ?? data['contactName'] ?? 'Unknown User';
+      }
+
+      // NEW: Grouping by User ID instead of District
+      final Map<String, Map<String, dynamic>> byUser = {};
 
       // 1. Process Projects
       for (final doc in projectsSnap.docs) {
         final data = doc.data() as Map<String, dynamic>;
         final String status = (data['status'] ?? 'pending').toString().toLowerCase();
         
-        // REMOVE REJECTED FROM UI ENTIRELY
         if (status == 'rejected') continue;
 
-        final String dName = (data['district'] ?? '').toString().trim();
         final String uId = (data['userId'] ?? '').toString().trim();
         final bool isSanctioned = data['isSanctioned'] == true;
 
@@ -98,32 +103,31 @@ class _DashboardScreenState extends State<DashboardScreen> {
           if (isSanctioned || status == 'ongoing') {
             idsWithOngoing.add(uId);
           }
-        }
+          
+          // --- NEW GROUPING LOGIC ---
+          final entry = byUser.putIfAbsent(uId, () {
+            return <String, dynamic>{
+              'id': uId,
+              'name': userNamesMap[uId] ?? 'Unknown User', // Use the actual user's name
+              'places': 0,
+              'newRequests': 0,
+              '_placeSet': <String>{},
+            };
+          });
 
-        if (dName.isEmpty || dName.toLowerCase() == 'null') continue;
+          final placeName = (data['place'] ?? '').toString();
+          if (placeName.isNotEmpty) {
+            (entry['_placeSet'] as Set<String>).add(placeName);
+            entry['places'] = (entry['_placeSet'] as Set<String>).length;
+          }
 
-        final entry = byDistrict.putIfAbsent(dName, () {
-          return <String, dynamic>{
-            'id': dName,
-            'name': dName,
-            'places': 0,
-            'newRequests': 0,
-            '_placeSet': <String>{},
-          };
-        });
-
-        final placeName = (data['place'] ?? '').toString();
-        if (placeName.isNotEmpty) {
-          (entry['_placeSet'] as Set<String>).add(placeName);
-          entry['places'] = (entry['_placeSet'] as Set<String>).length;
-        }
-
-        if (!isSanctioned && status == 'pending') {
-          entry['newRequests'] = (entry['newRequests'] as int) + 1;
+          if (!isSanctioned && status == 'pending') {
+            entry['newRequests'] = (entry['newRequests'] as int) + 1;
+          }
         }
       }
 
-      // 2. Process Users
+      // 2. Process Users (For the Users Tab - Unchanged)
       final List<Map<String, dynamic>> allUsers = usersSnap.docs.map((doc) {
         final data = doc.data() as Map<String, dynamic>;
         final String currentUserId = doc.id;
@@ -150,8 +154,9 @@ class _DashboardScreenState extends State<DashboardScreen> {
 
       if (mounted) {
         setState(() {
-          districts = byDistrict.values.toList();
-          districts.sort((a, b) {
+          // Update the grouped projects view
+          projectUsersGroups = byUser.values.toList();
+          projectUsersGroups.sort((a, b) {
             int countA = a['newRequests'] as int;
             int countB = b['newRequests'] as int;
             if (countB != countA) return countB.compareTo(countA);
@@ -186,7 +191,8 @@ class _DashboardScreenState extends State<DashboardScreen> {
                     : Column(
                         children: [
                           _buildSearchBar(),
-                          Expanded(child: activeTab == 0 ? _buildDistrictsList() : _buildUsersList()),
+                          // Updated to call the new grouped list
+                          Expanded(child: activeTab == 0 ? _buildProjectGroupsList() : _buildUsersList()),
                         ],
                       ),
               ),
@@ -272,12 +278,12 @@ class _DashboardScreenState extends State<DashboardScreen> {
       child: TextField(
         onChanged: (value) => setState(() => searchQuery = value),
         decoration: InputDecoration(
-          hintText: activeTab == 0 ? 'Search districts...' : 'Search name or phone...',
+          // Updated Search Hint
+          hintText: activeTab == 0 ? 'Search users by name...' : 'Search name or phone...',
           prefixIcon: const Icon(Icons.search, color: Color(0xFF6D1B1B)),
           filled: true,
           fillColor: Colors.white,
           border: OutlineInputBorder(borderRadius: BorderRadius.circular(16), borderSide: BorderSide.none),
-          
         ),
       ),
     );
@@ -308,21 +314,41 @@ class _DashboardScreenState extends State<DashboardScreen> {
     );
   }
 
-  Widget _buildDistrictsList() {
-    final filtered = districts.where((d) => d['name'].toString().toLowerCase().contains(searchQuery.toLowerCase())).toList();
+  // RENAMED from _buildDistrictsList
+  Widget _buildProjectGroupsList() {
+    final filtered = projectUsersGroups.where((d) => d['name'].toString().toLowerCase().contains(searchQuery.toLowerCase())).toList();
+    
+    if (filtered.isEmpty) {
+      return const Center(child: Text('No users have submitted projects yet.'));
+    }
+
     return ListView.builder(
       padding: const EdgeInsets.symmetric(horizontal: 16),
       itemCount: filtered.length,
       itemBuilder: (context, index) {
-        final district = filtered[index];
-        final int newReq = district['newRequests'];
+        final group = filtered[index];
+        final int newReq = group['newRequests'];
         return Card(
           margin: const EdgeInsets.only(bottom: 12),
           shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
           child: ListTile(
-            onTap: () => Navigator.push(context, MaterialPageRoute(builder: (_) => DistrictPlacesScreen(districtId: district['id']))),
-            title: Text(district['name'], style: const TextStyle(fontWeight: FontWeight.bold)),
-            subtitle: Text('${district['places']} Places'),
+            onTap: () {
+              Navigator.push(
+  context, 
+  MaterialPageRoute(
+    builder: (_) => UserProjectsScreen(
+      userId: group['id'],     // Passes the user's ID
+      userName: group['name'], // Passes the user's Name for the header
+    ),
+  ),
+);
+              
+              ScaffoldMessenger.of(context).showSnackBar(
+                const SnackBar(content: Text('Please create a UserProjectsScreen to view this user\'s projects!'))
+              );
+            },
+            title: Text(group['name'], style: const TextStyle(fontWeight: FontWeight.bold)),
+            subtitle: Text('${group['places']} Projects'),
             trailing: Row(
               mainAxisSize: MainAxisSize.min,
               children: [
@@ -417,7 +443,6 @@ class _DashboardScreenState extends State<DashboardScreen> {
             ListTile(
               leading: const Icon(Icons.logout, color: Colors.red),
               title: const Text('Logout'),
-              // FIXED: Changed from onPressed to onTap
               onTap: () {
                 Navigator.pop(context);
                 // Add Logout Logic Here

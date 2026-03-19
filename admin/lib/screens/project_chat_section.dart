@@ -16,7 +16,7 @@ class ProjectChatSection extends StatefulWidget {
   State<ProjectChatSection> createState() => _ProjectChatSectionState();
 }
 
-class _ProjectChatSectionState extends State<ProjectChatSession> {
+class _ProjectChatSectionState extends State<ProjectChatSection> {
   final TextEditingController _messageController = TextEditingController();
   final FirebaseFirestore _firestore = FirebaseFirestore.instance;
 
